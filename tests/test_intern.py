@@ -13,7 +13,7 @@ from intern.todo import TodoError, TodoList
 
 NOTES_HEADER = ["Row", "Line", "Collection", "Text Name", "Author Name", "Field", "Slot", "Current",
                 "Suggested ID", "Suggested Name", "Confidence", "Status", "Basis",
-                "Text Links", "Suggested Link", "Current Name", "Current Link", "Related Links"]
+                "Text Link", "Text Links", "Suggested Link", "Current Name", "Current Link", "Related Links"]
 
 
 def write_csv(path, header, rows):
@@ -82,7 +82,8 @@ class TestIntake(Base):
              "Basis": "searched", "Text Links": "main       https://example.org/a\nextract    https://example.org/b"},
             {"Row": "41", "Collection": "Muktabodha", "Text Name": "Īśvarasiddhi", "Author Name": "Utpala",
              "Field": "Work ID", "Slot": "1", "Current": "...", "Suggested ID": "88958",
-             "Suggested Name": "Siddhitrayī", "Confidence": "0.60", "Status": "below threshold", "Basis": "part"},
+             "Suggested Name": "Siddhitrayī", "Confidence": "0.60", "Status": "below threshold", "Basis": "part",
+             "Text Link": "https://example.org/c"},
         ])
         return path
 
@@ -97,6 +98,7 @@ class TestIntake(Base):
         self.assertEqual(first["Target"], "")
         self.assertIn("main https://example.org/a | extract https://example.org/b", first["Links"])
         self.assertEqual(self.todo.rows[1]["Target"], "88958")
+        self.assertIn("https://example.org/c", self.todo.rows[1]["Links"])
 
     def test_not_a_report(self):
         bad = self.dir / "x.csv"

@@ -4,8 +4,9 @@
 row per ID slot the research agents left unsettled. Its columns are SETI's
 REPORT_COLUMNS (scripts/common.py): Row, Line, Collection, Text Name,
 Author Name, Field, Slot, Current, Suggested ID, Suggested Name, Confidence,
-Status, Basis, Text Links, Suggested Link, Current Name, Current Link,
-Related Links. Status is usually "not found in Pandit" or "below threshold".
+Status, Basis, Text Link, Suggested Link, Current Name, Current Link,
+Related Links. (Reports before December 2026 have Text Links, every e-text
+link with a label, in place of Text Link; both are read.) Status is usually "not found in Pandit" or "below threshold".
 
 Each such row becomes one review task. Nothing here decides what the fix is:
 that's worked out with Tyler while reviewing (some findings need no Pandit
@@ -59,12 +60,14 @@ def summary_of(note):
 def links_of(note):
     """Every link in the note worth opening, one string, ' | ' separated.
 
-    SETI writes Text Links and Related Links one per line, with a label in
-    front ('main  https://...', 'author 85292 Utpala  https://...'); those
-    lines are kept whole so the label stays with its link.
+    Text Link is the row's main e-text link, bare, so a spreadsheet makes it
+    clickable. Older reports had Text Links instead: every e-text link, one
+    per line with a label in front ('main  https://...'). Related Links is
+    one per line with a label ('author 85292 Utpala  https://...'). Each
+    line is kept whole so a label stays with its link.
     """
     parts = []
-    for col in ("Text Links", "Suggested Link", "Current Link", "Related Links"):
+    for col in ("Text Link", "Text Links", "Suggested Link", "Current Link", "Related Links"):
         for line in (note.get(col) or "").splitlines():
             line = " ".join(line.split())
             if line:
