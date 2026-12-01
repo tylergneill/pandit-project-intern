@@ -19,7 +19,8 @@ Kept beside the `seti` repo, part of neither.
   (mine / escalate), statuses and dependencies.
 - `intern/intake.py`: reads a SETI `reports/*-research-notes.csv` into
   review tasks.
-- `intern/pandit.py`: after a Pandit re-export, marks saved changes done.
+- `intern/master.py`: writes a new Pandit ID into the SETI master, one
+  change at a time, shown to Tyler before it's written.
 - `intern/cli.py`: the commands.
 - `CLAUDE.md`: how a Claude session works as the intern.
 - `docs/pandit-forms.md`: Pandit's forms, fields and traps, from doing it.

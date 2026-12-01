@@ -5,10 +5,13 @@
     next [-n 5] [--batch B]     the next tasks to do, in dependency order
     show T0001 [T0002 ...]      every field of some tasks
     add --action ... --summary  add a change task (usually while reviewing a finding)
-    set T0001 STATUS            record progress: filled, saved, filed, done, dropped
-    seti-updates [--mark T..]   saved records whose IDs still need to go into the SETI master
-    awaiting-export             Pandit IDs saved since the last re-export
-    reconcile [--extract CSV]   after a re-export: mark saved tasks done if it shows them
+    set T0001 STATUS            record progress: filled, saved, filed
+    master ROW FIELD SLOT ID    show a change to the SETI master; --write makes it
+    remove T0001 [T0002 ...]    take finished tasks off the list (there is no done list)
+
+A finding is removed once it's been decided (its change tasks carry its
+Source on). A change task is removed once it's saved in Pandit and, where
+the SETI row needs it, its ID is in the master.
 
 SETI is looked for at ../seti (beside this repo), or wherever SETI_DIR or
 --seti says.
@@ -21,7 +24,7 @@ import textwrap
 from pathlib import Path
 
 from intern import intake as intake_mod
-from intern import pandit as pandit_mod
+from intern import master as master_mod
 from intern.todo import ACTIONS, OPEN, ROOT, ROUTES, STATUSES, TODO, TodoError, TodoList, today
 
 
@@ -54,9 +57,11 @@ def cmd_status(todo, args):
     reviews = sum(1 for r in todo.rows if r["Status"] in OPEN and r["Action"] == "review")
     blocked = todo.blocked()
     print(f"{remaining} still ours to do ({reviews} findings to review, {len(blocked)} blocked by others in the list)."
-          if remaining else "Nothing open: the list is finished.")
+          if remaining else "Nothing open.")
     for r in (x for x in todo.rows if x["Status"] == "filled"):
         print(f"  waiting for Save: {line(r)}")
+    for r in (x for x in todo.rows if x["Status"] == "saved"):
+        print(f"  saved, SETI master next: {line(r)}  (SETI row {r['SETI Rows'] or '?'}; {r['Source']})")
 
 
 def cmd_intake(todo, args):
@@ -68,10 +73,16 @@ def cmd_intake(todo, args):
         path = Path(args.notes)
     else:
         sys.exit("give a research-notes CSV, or --latest")
+    log = todo.path.parent / "intake-log.txt"
+    seen = intake_mod.taken_in(log, path.name)
+    if seen:
+        day = seen.split("\t")[1] if "\t" in seen else "earlier"
+        sys.exit(f"{path.name} was already taken in on {day}; its findings are in the list or finished")
     notes = intake_mod.read_notes(path)
     label = args.label or path.stem.removesuffix("-research-notes")
     added = intake_mod.intake(todo, notes, label)
     todo.save()
+    intake_mod.log_intake(log, path.name, today(), len(added))
     print(f"{path.name}: {len(notes)} findings, {len(added)} new review tasks"
           + (f" ({len(notes) - len(added)} already in the list)" if len(notes) > len(added) else ""))
     for r in added:
@@ -96,7 +107,7 @@ def cmd_show(todo, args):
     for tid in args.ids:
         r = todo.get(tid)
         print(line(r))
-        for col in ("Route", "Depends On", "Basis", "Source", "SETI Rows", "Batch", "Updated", "SETI Updated", "Notes"):
+        for col in ("Route", "Depends On", "Basis", "Source", "SETI Rows", "Batch", "Updated", "Notes"):
             if r[col]:
                 print(wrap(col, r[col]))
         blockers = todo.blockers(r)
@@ -118,10 +129,12 @@ def cmd_add(todo, args):
         "Notes": args.note,
     }
     if args.from_task:
-        # A change worked out from a finding inherits where it came from and
-        # which SETI rows it settles, so the new ID can be traced back.
+        # A change worked out from a finding inherits where the finding came
+        # from (report, SETI row, field, slot) and which SETI rows it settles,
+        # so the new ID can go back into the master after the finding itself
+        # has been removed.
         origin = todo.get(args.from_task)
-        fields["Source"] = args.from_task
+        fields["Source"] = origin["Source"]
         fields["SETI Rows"] = origin["SETI Rows"]
         fields["Links"] = origin["Links"]
         fields["Batch"] = origin["Batch"]
@@ -142,34 +155,26 @@ def cmd_set(todo, args):
     print(line(row))
 
 
-def cmd_seti_updates(todo, args):
-    if args.mark:
-        for tid in args.mark:
-            todo.get(tid)["SETI Updated"] = today()
-        todo.save()
-    rows = [r for r in todo.rows
-            if r["Status"] in ("saved", "done") and r["SETI Rows"] and r["Pandit ID"] and not r["SETI Updated"]]
-    if not rows:
-        print("No SETI rows waiting for a new Pandit ID.")
-    for r in rows:
-        print(f"{r['ID']}: SETI row(s) {r['SETI Rows']} <- {r['Pandit ID']} ({r['Action']}: {r['Summary']})")
+def cmd_master(todo, args):
+    seti = master_mod.load_seti(seti_dir(args))
+    master = seti.Master()
+    try:
+        change = master_mod.plan(seti, master, args.row, args.field, args.slot, args.id, args.name)
+    except ValueError as e:
+        sys.exit(f"error: {e}")
+    print(change.describe())
+    if args.write:
+        change.write()
+        print(f"Written to {master.path}.")
+    else:
+        print("Not written: run again with --write once Tyler agrees.")
 
 
-def cmd_awaiting_export(todo, args):
-    for r in todo.rows:
-        if r["Status"] == "saved" and r["Pandit ID"]:
-            print(r["Pandit ID"] if args.ids_only else f"{r['Pandit ID']}\t{r['ID']}\t{r['Updated']}\t{r['Summary']}")
-
-
-def cmd_reconcile(todo, args):
-    path = Path(args.extract) if args.extract else pandit_mod.latest_extract(seti_dir(args))
-    if path is None:
-        sys.exit(f"no Pandit extract in {seti_dir(args) / 'data' / 'pandit'}; give one with --extract")
-    done, missing = pandit_mod.reconcile(todo, path)
+def cmd_remove(todo, args):
+    for tid in args.ids:
+        row = todo.remove(tid)
+        print(f"removed {line(row)}")
     todo.save()
-    print(f"{path.name}: {len(done)} saved tasks now done.")
-    for r in missing:
-        print(f"  not in the export, though saved before it: {line(r)}")
 
 
 # ---------- parsing ----------
@@ -214,21 +219,22 @@ def parser():
     s.add_argument("--note")
     s.add_argument("--batch")
 
-    s = sub.add_parser("seti-updates", help="new IDs still to write into the SETI master")
-    s.add_argument("--mark", nargs="+", metavar="TASK", help="record that these are now in the SETI master")
+    s = sub.add_parser("master", help="show (or --write) a new Pandit ID going into the SETI master")
+    s.add_argument("row", type=int, help="the SETI row, as a spreadsheet numbers it")
+    s.add_argument("field", choices=master_mod.FIELDS)
+    s.add_argument("slot", help="1, 2, ... (which slot of the cell), or 'new' to add a slot")
+    s.add_argument("id", help="the Pandit ID")
+    s.add_argument("--name", help="with Author ID: the author's name, put in Author Name in step")
+    s.add_argument("--write", action="store_true", help="make the change (without it, only show it)")
 
-    s = sub.add_parser("awaiting-export", help="IDs saved since the last re-export")
-    s.add_argument("--ids-only", action="store_true")
-
-    s = sub.add_parser("reconcile", help="after a re-export, mark what it shows as done")
-    s.add_argument("--extract", help="a *-extracted-entities-cleaned.csv (default: newest in SETI's data/pandit/)")
+    s = sub.add_parser("remove", help="take finished tasks off the list")
+    s.add_argument("ids", nargs="+")
     return p
 
 
 COMMANDS = {
     "status": cmd_status, "intake": cmd_intake, "next": cmd_next, "show": cmd_show, "add": cmd_add,
-    "set": cmd_set, "seti-updates": cmd_seti_updates, "awaiting-export": cmd_awaiting_export,
-    "reconcile": cmd_reconcile,
+    "set": cmd_set, "master": cmd_master, "remove": cmd_remove,
 }
 
 

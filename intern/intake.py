@@ -12,8 +12,11 @@ Each such row becomes one review task. Nothing here decides what the fix is:
 that's worked out with Tyler while reviewing (some findings need no Pandit
 change at all, only a SETI-side decision he makes himself).
 
-Intake is safe to repeat: a finding already in the list (same report, row,
-field and slot) is skipped, so re-running on the same report adds nothing.
+Intake is safe to repeat. Finished tasks leave the list, so the list alone
+can't tell which findings were already taken in; instead each report taken
+in is named in todo/intake-log.txt, and intake won't take the same report
+twice. Within a run, a finding already in the list (same report, row, field
+and slot) is skipped too.
 """
 
 import csv
@@ -40,6 +43,25 @@ def latest_notes(seti_dir):
     """
     found = sorted(Path(seti_dir, "reports").glob("*-research-notes.csv"))
     return found[-1] if found else None
+
+
+def taken_in(log_path, report_name):
+    """The line of the intake log that names this report, or None."""
+    log = Path(log_path)
+    if not log.exists():
+        return None
+    for line in log.read_text(encoding="utf-8").splitlines():
+        if line.split("\t")[0] == report_name:
+            return line
+    return None
+
+
+def log_intake(log_path, report_name, date, count):
+    """Name a report in the intake log, with the day and how many tasks it gave."""
+    log = Path(log_path)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(f"{report_name}\t{date}\t{count} review tasks\n")
 
 
 def source_of(label, note):

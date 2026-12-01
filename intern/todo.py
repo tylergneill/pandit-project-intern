@@ -8,15 +8,19 @@ Each row is one task. There are two kinds:
   reviewing a finding (create a person, create a work, add a part-of link,
   fix a title, ask an admin to merge two records, ...).
 
-Reviewing a finding usually closes it and adds one or more change tasks,
-which point back to it through their Source. The list is how we know where
-the work stands and when we've reached the end: when nothing is open, the
-batch is finished.
+Reviewing a finding usually adds one or more change tasks, which inherit
+its Source (the report, SETI row, field and slot), and the finding itself is
+then removed. A change task is removed once it's saved in Pandit and its ID
+is in the SETI master. So the list only ever holds what's still to do (or
+waiting on someone): there is no done list. When it's empty, the work is
+finished.
 
 Order matters in Pandit: a work can't name an author who has no record yet,
 and a part can't point to a whole that doesn't exist. So change tasks carry
 `Depends On`, and `ready()` only offers a task once everything it depends on
-has been saved. Among ready tasks, persons come before works, works before
+has been saved. Removing a saved task takes it out of the Depends On of the
+tasks that waited for it, and leaves them a note of the Pandit ID it made,
+which their forms will need. Among ready tasks, persons come before works, works before
 links, and so on (see ACTIONS).
 
 The file lives at todo/todo.csv in this repo (gitignored). Every write goes
@@ -47,7 +51,6 @@ COLUMNS = [
     "Pandit ID",     # the record created or changed, once saved
     "Batch",         # a label for the batch it was done in
     "Updated",       # date of the last status change (YYYY-MM-DD)
-    "SETI Updated",  # date Tyler updated the SETI rows with the new ID, if he has
     "Notes",         # anything else
 ]
 
@@ -75,13 +78,12 @@ ALWAYS_ESCALATED = {"merge", "site-fix"}
 STATUSES = {
     "todo": "not started",
     "filled": "form filled in Pandit, waiting for Tyler to click Save",
-    "saved": "saved in Pandit; waiting for the next re-export to show it",
+    "saved": "saved in Pandit; its ID still to go into the SETI master",
     "filed": "escalated: issue filed or admin asked; waiting on them",
-    "done": "finished (a saved change is done once a re-export shows it; a review once it's been decided)",
-    "dropped": "decided not to do",
 }
 OPEN = {"todo", "filled"}        # still ours to do
-SATISFIES = {"saved", "done"}    # a dependency in one of these states no longer blocks
+SATISFIES = {"saved"}            # a dependency in this state no longer blocks
+FINISHED = {"done", "dropped"}   # statuses of older lists: such rows are dropped when the list is read
 
 _ID = re.compile(r"^T\d{4,}$")
 
@@ -106,7 +108,10 @@ class TodoList:
                 missing = set(COLUMNS) - set(reader.fieldnames or [])
                 if missing:
                     raise TodoError(f"{self.path} lacks columns: {', '.join(sorted(missing))}")
-                self.rows = [{c: row.get(c) or "" for c in COLUMNS} for row in reader]
+                rows = [{c: row.get(c) or "" for c in COLUMNS} for row in reader]
+                # Lists from before finished tasks were removed kept them as
+                # done or dropped; those are finished, so they go.
+                self.rows = [r for r in rows if r["Status"] not in FINISHED]
         self.check()
 
     # ---------- reading ----------
@@ -183,6 +188,25 @@ class TodoList:
         if note:
             row["Notes"] = f"{row['Notes']} | {note}" if row["Notes"] else note
         row["Updated"] = today()
+        self.check()
+        return row
+
+    def remove(self, task_id):
+        """Take a finished (or abandoned) task off the list and return it.
+
+        Tasks that depended on it stop waiting for it; if it made a Pandit
+        record, they get a note of its ID, since their forms will point to it.
+        """
+        row = self.get(task_id)
+        self.rows.remove(row)
+        for other in self.rows:
+            deps = self.deps(other)
+            if task_id not in deps:
+                continue
+            other["Depends On"] = " ".join(d for d in deps if d != task_id)
+            if row["Pandit ID"]:
+                note = f"uses {row['Pandit ID']} ({row['Action']}: {row['Summary']})"
+                other["Notes"] = f"{other['Notes']} | {note}" if other["Notes"] else note
         self.check()
         return row
 

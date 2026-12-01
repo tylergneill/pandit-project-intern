@@ -8,7 +8,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from intern import intake, pandit
+import os
+
+from intern import intake, master
 from intern.todo import TodoError, TodoList
 
 NOTES_HEADER = ["Row", "Line", "Collection", "Text Name", "Author Name", "Field", "Slot", "Current",
@@ -107,23 +109,68 @@ class TestIntake(Base):
             intake.read_notes(bad)
 
 
-class TestReconcile(Base):
-    def test_reconcile(self):
-        made = self.todo.add(Action="create-work", Summary="w")
-        self.todo.set_status(made["ID"], "saved", pandit_id="117069")
-        lost = self.todo.add(Action="create-person", Summary="p")
-        self.todo.set_status(lost["ID"], "saved", pandit_id="117999")
-        late = self.todo.add(Action="rename", Summary="r", Target="96033")
-        self.todo.set_status(late["ID"], "saved")
-        for r in (made, lost):
-            r["Updated"] = "2026-11-20"
-        late["Updated"] = "2026-12-05"  # saved after the export: not judged yet
-        extract = self.dir / "2026-12-01-extracted-entities-cleaned.csv"
-        write_csv(extract, ["Content type", "ID", "Name"], [{"Content type": "Work", "ID": "117069", "Name": "w"}])
-        done, missing = pandit.reconcile(self.todo, extract)
-        self.assertEqual([r["ID"] for r in done], [made["ID"]])
-        self.assertEqual([r["ID"] for r in missing], [lost["ID"]])
-        self.assertEqual(late["Status"], "saved")
+class TestRemove(Base):
+    def test_remove_passes_the_id_on(self):
+        """Removing a saved person frees the work that waited for it, and tells it the new ID."""
+        person = self.todo.add(Action="create-person", Summary="Dharmācārya")
+        work = self.todo.add(Action="create-work", Summary="Carcāstava", **{"Depends On": person["ID"]})
+        self.todo.set_status(person["ID"], "saved", pandit_id="117090")
+        self.todo.remove(person["ID"])
+        self.assertEqual([r["ID"] for r in self.todo.rows], [work["ID"]])
+        self.assertEqual(work["Depends On"], "")
+        self.assertIn("uses 117090 (create-person: Dharmācārya)", work["Notes"])
+
+    def test_old_finished_rows_dropped_on_read(self):
+        kept = self.todo.add(Action="edit", Summary="kept")
+        gone = self.todo.add(Action="edit", Summary="gone")
+        gone["Status"] = "done"  # as an older list would have it
+        with open(self.todo.path, "w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(kept), lineterminator="\n")
+            w.writeheader()
+            w.writerows(self.todo.rows)
+        self.assertEqual([r["ID"] for r in TodoList(self.todo.path).rows], [kept["ID"]])
+
+
+SETI = Path(os.environ.get("SETI_DIR") or Path(__file__).resolve().parent.parent.parent / "seti")
+MASTER_HEADER = ["Collection", "Text Name", "Alternative Text Names", "Author Name", "Alternative Author Names",
+                 "File Size (kb)", "Link 1 (main)", "Link 2 (underlying)", "Link 3 (extract)", "Work ID", "Author ID"]
+
+
+@unittest.skipUnless((SETI / "scripts" / "common.py").exists(), "needs a SETI checkout beside this repo, or SETI_DIR")
+class TestMaster(Base):
+    def setUp(self):
+        super().setUp()
+        self.seti = master.load_seti(SETI)
+        self.path = self.dir / "seti-master.csv"
+        write_csv(self.path, MASTER_HEADER, [
+            {"Collection": "Muktabodha", "Text Name": "Laghustava", "Author Name": "—",
+             "Work ID": "...", "Author ID": "—"},
+            {"Collection": "Muktabodha", "Text Name": "Īśvarasiddhi", "Author Name": "Utpala",
+             "Work ID": "117069", "Author ID": "85292"},
+        ])
+        self.master = self.seti.Master(self.path)
+
+    def test_fill_slot_with_name(self):
+        change = master.plan(self.seti, self.master, 2, "Author ID", "1", "117090", name="Dharmācārya")
+        self.assertEqual(change.cells, [("Author ID", "—", "117090"), ("Author Name", "—", "Dharmācārya")])
+        change.write()
+        again = self.seti.Master(self.path)
+        self.assertEqual(again.get(0, "Author ID"), "117090")
+        self.assertEqual(again.get(1, "Work ID"), "117069")  # untouched
+
+    def test_new_slot(self):
+        change = master.plan(self.seti, self.master, 3, "Work ID", "new", "88958")
+        self.assertEqual(change.cells, [("Work ID", "117069", "117069, 88958")])
+
+    def test_refusals(self):
+        with self.assertRaises(ValueError):
+            master.plan(self.seti, self.master, 3, "Work ID", "new", "117069")  # already there
+        with self.assertRaises(ValueError):
+            master.plan(self.seti, self.master, 3, "Work ID", "2", "1")  # no slot 2
+        with self.assertRaises(ValueError):
+            master.plan(self.seti, self.master, 9, "Work ID", "1", "1")  # no such row
+        with self.assertRaises(ValueError):
+            master.plan(self.seti, self.master, 2, "Work ID", "1", "1", name="x")  # name only with Author ID
 
 
 if __name__ == "__main__":
